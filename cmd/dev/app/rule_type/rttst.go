@@ -41,6 +41,8 @@ import (
 	"github.com/mindersec/minder/pkg/engine/selectors"
 	"github.com/mindersec/minder/pkg/engine/v1/rtengine"
 	entProps "github.com/mindersec/minder/pkg/entities/properties"
+	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/mindersec/minder/internal/engine/actions/remediate/pull_request"
 	"github.com/mindersec/minder/pkg/profiles"
 	"github.com/mindersec/minder/pkg/profiles/models"
 	provifv1 "github.com/mindersec/minder/pkg/providers/v1"
@@ -67,6 +69,9 @@ func CmdTest() *cobra.Command {
 	testCmd.Flags().StringP("token", "t", "", "token to authenticate to the provider."+
 		"Can also be set via the TEST_AUTH_TOKEN environment variable.")
 	testCmd.Flags().StringArrayP("data-source", "d", []string{}, "YAML file containing the data source to test the rule with")
+	testCmd.Flags().Bool("remediate", false, "Locally remediate failed rule evaluations")
+	testCmd.Flags().Bool("apply", false, "Apply local remediation mutations directly to worktree (default is dry-run diff preview)")
+	testCmd.Flags().String("worktree", ".", "Path to local repository worktree for local remediation")
 
 	if err := testCmd.MarkFlagRequired("rule-type"); err != nil {
 		fmt.Fprintf(os.Stderr, "Error marking flag as required: %s\n", err)
@@ -212,7 +217,7 @@ func testCmdRun(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("error creating selectors: %w", err)
 	}
 
-	return runEvaluationForRules(cmd, eng, ewp, profSel, remediateStatus, remMetadata, rules, actionEngine, prov)
+	return runEvaluationForRules(cmd, eng, ruletype, ewp, profSel, remediateStatus, remMetadata, rules, actionEngine, prov)
 }
 
 func getProfileSelectors(entType minderv1.Entity, profile *minderv1.Profile) (selectors.Selection, error) {
@@ -242,6 +247,7 @@ func modelSelectionFromProfileSelector(sel []*minderv1.Profile_Selector) []model
 func runEvaluationForRules(
 	cmd *cobra.Command,
 	eng *rtengine.RuleTypeEngine,
+	ruletype *minderv1.RuleType,
 	ewp *entModels.EntityWithProperties,
 	entitySelectors selectors.Selection,
 	remediateStatus db.RemediationStatusTypes,
@@ -299,6 +305,14 @@ func runEvaluationForRules(
 		}
 
 		if evalStatus.GetEvalErr() != nil {
+			localRemediateFlag, _ := cmd.Flags().GetBool("remediate")
+			if localRemediateFlag && ruletype.Def.GetRemediate() != nil && ruletype.Def.GetRemediate().GetPullRequest() != nil {
+				applyFlag, _ := cmd.Flags().GetBool("apply")
+				worktreeFlag, _ := cmd.Flags().GetString("worktree")
+				if err := handleLocalRemediation(cmd, ruletype, inf.Entity, evalStatus, worktreeFlag, applyFlag); err != nil {
+					cmd.Printf("Local remediation encountered error: %s\n", err)
+				}
+			}
 			return fmt.Errorf("error evaluating rule type: %w", evalStatus.GetEvalErr())
 		}
 
@@ -334,6 +348,58 @@ func selectAndEval(
 	}
 
 	return evalErr
+}
+
+func handleLocalRemediation(
+	cmd *cobra.Command,
+	rt *minderv1.RuleType,
+	ent protoreflect.ProtoMessage,
+	evalStatus *engif.EvalStatusParams,
+	worktreePath string,
+	apply bool,
+) error {
+	ctx := cmd.Context()
+	targetFs := osfs.New(filepath.Clean(worktreePath))
+
+	cmd.Printf("\n--- [Local Remediation Engine: minder] ---\n")
+	cmd.Printf("Generating remediation plan for rule: %s (worktree: %s)\n", rt.GetName(), worktreePath)
+
+	remPlan, err := pull_request.GenerateLocalRemediationPlan(
+		ctx,
+		rt.Def.GetRemediate().GetPullRequest(),
+		targetFs,
+		ent,
+		evalStatus,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to generate local remediation plan: %w", err)
+	}
+
+	if !remPlan.HasMutations() {
+		cmd.Println("No mutations generated in remediation plan.")
+		return nil
+	}
+
+	cmd.Printf("Plan contains %d file mutation(s):\n\n", len(remPlan.FileActions))
+	for _, action := range remPlan.FileActions {
+		cmd.Printf("[%s] %s\n", action.Type, action.Path)
+		if action.Patch != "" {
+			cmd.Println(action.Patch)
+		}
+	}
+
+	if apply {
+		cmd.Println("Applying changes to worktree...")
+		if err := pull_request.ApplyLocalRemediationPlan(remPlan, targetFs); err != nil {
+			return fmt.Errorf("failed to apply remediation plan: %w", err)
+		}
+		cmd.Println("Successfully applied local remediation changes.")
+	} else {
+		cmd.Println("Dry-run preview complete. Re-run with --apply to write changes to disk.")
+	}
+	cmd.Printf("------------------------------------------\n\n")
+
+	return nil
 }
 
 func readRuleTypeFromFile(fpath string) (*minderv1.RuleType, error) {
