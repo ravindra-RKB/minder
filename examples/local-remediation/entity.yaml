@@ -1,0 +1,8 @@
+---
+github/repo_name: demo-repo
+github/repo_owner: mindersec
+github/repo_id: 123456
+github/clone_url: "file:///tmp/poc-demo-wt"
+github/default_branch: main
+is_private: false
+is_fork: false

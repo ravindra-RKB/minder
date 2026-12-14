@@ -1,0 +1,8 @@
+version: v1
+type: profile
+name: local-remediation-demo
+context:
+  provider: github
+repository:
+  - type: security_policy
+    def: {}

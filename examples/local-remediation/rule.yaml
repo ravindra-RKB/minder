@@ -1,0 +1,41 @@
+version: v1
+type: rule-type
+name: security_policy
+display_name: Security Policy
+short_failure_message: Repository is missing SECURITY.md
+severity:
+  value: medium
+context:
+  provider: github
+description: Ensures a repository has a SECURITY.md file.
+guidance: Add a SECURITY.md file explaining how to report security vulnerabilities.
+def:
+  in_entity: repository
+  rule_schema: {}
+  ingest:
+    type: git
+  eval:
+    type: rego
+    rego:
+      type: deny-by-default
+      def: |
+        package minder
+
+        import rego.v1
+
+        default allow := false
+
+        allow if {
+          file.exists("SECURITY.md")
+        }
+  remediate:
+    type: pull_request
+    pull_request:
+      method: minder.content
+      title: Add SECURITY.md
+      body: Adds a baseline SECURITY.md file.
+      contents:
+        - path: SECURITY.md
+          content: |
+            # Security Policy
+            Please report vulnerabilities to security@example.com
