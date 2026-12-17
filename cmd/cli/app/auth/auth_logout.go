@@ -40,12 +40,11 @@ var logoutCmd = &cobra.Command{
 			return cli.MessageAndError("Error parsing issuer URL", err)
 		}
 
-		// TODO: use zitadel/oidc/v3/pkg/client/rp's EndSession alongside calling the grpc
-		// endpoint for WWW-Authenticate or use the JWT realm to determine the rp URL
-		// https://pkg.go.dev/github.com/zitadel/oidc/v3@v3.34.1/pkg/client/rp#EndSession
-		logoutUrl := parsedURL.JoinPath("realms", clientConfig.Identity.CLI.Realm, "/protocol/openid-connect/logout")
+		realmURL := parsedURL.JoinPath("realms", clientConfig.Identity.CLI.Realm).String()
 		cmd.PrintErrln(cli.SuccessBanner.Render("You have successfully logged out of the CLI."))
-		cmd.PrintErrf("If you would like to log out of the browser, you can visit %s\n", logoutUrl.String())
+		if disc, discErr := cli.DiscoverOIDCConfig(cmd.Context(), realmURL, nil); discErr == nil && disc.EndSessionEndpoint != "" {
+			cmd.PrintErrf("If you would like to log out of the browser, you can visit %s\n", disc.EndSessionEndpoint)
+		}
 		return nil
 	},
 }

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zitadel/oidc/v3/pkg/client"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -192,13 +194,14 @@ func GetToken(
 		if err != nil {
 			return "", fmt.Errorf("error building realm URL: %w", err)
 		}
-		// TODO: this should probably use rp.NewRelyingPartyOIDC from zitadel, rather than making its own URL
-		parsedUrl, err := url.Parse(realmUrl)
+		disc, err := DiscoverOIDCConfig(cmd.Context(), realmUrl, nil)
 		if err != nil {
-			return "", fmt.Errorf("error parsing realm URL: %w", err)
+			return "", fmt.Errorf("error discovering OIDC endpoints: %w", err)
 		}
-		parsedUrl = parsedUrl.JoinPath("protocol/openid-connect/token")
-		updatedCreds, err := RefreshCredentials(serverAddress, creds.RefreshToken, parsedUrl.String(), clientId)
+		if disc.TokenEndpoint == "" {
+			return "", errors.New("OIDC discovery response missing token_endpoint")
+		}
+		updatedCreds, err := RefreshCredentials(serverAddress, creds.RefreshToken, disc.TokenEndpoint, clientId)
 		if err != nil {
 			return "", fmt.Errorf("%w: %v", ErrGettingRefreshToken, err)
 		}
@@ -386,6 +389,20 @@ func RevokeOfflineToken(token string, issuerUrl string, realm string, clientId s
 	return RevokeToken(token, issuerUrl, realm, clientId, "refresh_token")
 }
 
+// DiscoverOIDCConfig fetches the OIDC discovery document from issuerURL/.well-known/openid-configuration.
+func DiscoverOIDCConfig(
+	ctx context.Context, issuerURL string, httpClient *http.Client,
+) (*oidc.DiscoveryConfiguration, error) {
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	disc, err := client.Discover(ctx, issuerURL, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("discovering OIDC configuration from %s: %w", issuerURL, err)
+	}
+	return disc, nil
+}
+
 // RevokeToken revokes the given token using OAuth2.0's Token Revocation endpoint
 // from RFC 7009. The tokenHint is the type of token being revoked, such as
 // "access_token" or "refresh_token". In the case of an offline token, the
@@ -393,23 +410,30 @@ func RevokeOfflineToken(token string, issuerUrl string, realm string, clientId s
 func RevokeToken(token string, issuerUrl string, realm string, clientId string, tokenHint string) error {
 	parsedURL, err := url.Parse(issuerUrl)
 	if err != nil {
-		return fmt.Errorf("error parsing issuer URL: %v", err)
+		return fmt.Errorf("error parsing issuer URL: %w", err)
 	}
-	logoutUrl := parsedURL.JoinPath("realms", realm, "protocol/openid-connect/revoke")
+	realmURL := parsedURL.JoinPath("realms", realm).String()
+	httpClient := &http.Client{}
+	disc, err := DiscoverOIDCConfig(context.Background(), realmURL, httpClient)
+	if err != nil {
+		return fmt.Errorf("error discovering revocation endpoint: %w", err)
+	}
+	if disc.RevocationEndpoint == "" {
+		return errors.New("OIDC discovery response missing revocation_endpoint")
+	}
 
 	data := url.Values{}
 	data.Set("client_id", clientId)
 	data.Set("token", token)
 	data.Set("token_type_hint", tokenHint)
 
-	req, err := http.NewRequest("POST", logoutUrl.String(), strings.NewReader(data.Encode()))
+	req, err := http.NewRequest("POST", disc.RevocationEndpoint, strings.NewReader(data.Encode()))
 	if err != nil {
-		return fmt.Errorf("error creating: %v", err)
+		return fmt.Errorf("error creating: %w", err)
 	}
 	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("error revoking token: %v", err)
 	}

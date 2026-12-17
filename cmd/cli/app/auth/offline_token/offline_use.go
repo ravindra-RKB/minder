@@ -73,15 +73,15 @@ func offlineUseCommand(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("couldn't get realm URL: %v", err)
 	}
 
-	// TODO: use the proper well-known discovery via "./.well-known/openid-configuration"
-	// possibly with the rp.NewRelyingPartyOIDC from zitadel
-	parsedUrl, err := url.Parse(realmUrl)
+	disc, err := cli.DiscoverOIDCConfig(cmd.Context(), realmUrl, nil)
 	if err != nil {
-		return fmt.Errorf("couldn't parse realm URL %s: %v", realmUrl, err)
+		return fmt.Errorf("couldn't discover OIDC endpoints: %w", err)
 	}
-	realmUrl = parsedUrl.JoinPath("protocol/openid-connect/token").String()
+	if disc.TokenEndpoint == "" {
+		return fmt.Errorf("OIDC discovery response from %s missing token_endpoint", realmUrl)
+	}
 
-	creds, err := cli.RefreshCredentials(grpcCfg.GetGRPCAddress(), tok, realmUrl, clientID)
+	creds, err := cli.RefreshCredentials(grpcCfg.GetGRPCAddress(), tok, disc.TokenEndpoint, clientID)
 	if err != nil {
 		return fmt.Errorf("couldn't fetch credentials: %v", err)
 	}
